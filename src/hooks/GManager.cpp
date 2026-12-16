@@ -9,39 +9,38 @@
 
 std::vector<GSGManager*> GSGManager::Fields::m_managers = {};
 
+static bool ensureServerDirectory(const asp::fs::Path& dir, GDPSMain* main) {
+    auto result = geode::utils::file::createDirectoryAll(dir);
+    if (!result) {
+        const auto error = result.unwrapErr().toString();
+        main->registerIssue(fmt::format("Failed to create server save directory: {}", error));
+        log::error("Failed to create directory '{}': {}", dir.string(), error);
+        return false;
+    }
+    return true;
+}
+
 void GSGManager::setup() {
     if (getUserObject("DONT_CHANGE_DIR"_spr)) return GManager::setup();
     const auto main = GDPSMain::get();
     if (!main->isActive()) return GManager::setup();
     if (m_fields->m_originalFileName != "") return GManager::setup();
-    
+
     m_fields->m_originalFileName = m_fileName;
     GSGManager::Fields::m_managers.push_back(this);
 
     auto server = main->m_servers[main->m_currentServer];
     const auto dir = geode::dirs::getSaveDir() / "gdpses" / server->saveDir;
 
-    std::error_code err;
-    if (!std::filesystem::exists(dir, err)) {
-        if (err) {
-            main->registerIssue(fmt::format("Failed to check if directory exists: {}", err.message()));
-            return log::error("Failed to check directory '{}', data will not save: {}", geode::utils::string::pathToString(dir), err.message());
-        }
-        if (!std::filesystem::create_directory(dir, err)) {
-            main->registerIssue(fmt::format("Failed to setup save file: {}", err.message()));
-            return log::error("Failed to create directory '{}', data will not save: {}", geode::utils::string::pathToString(dir), err.message());
-        }
-        if (err) {
-            main->registerIssue(fmt::format("Error after creating directory: {}", err.message()));
-            return log::error("Error after creating directory '{}', data will not save: {}", geode::utils::string::pathToString(dir), err.message());
-        }
-    }
+    if (!ensureServerDirectory(dir, main)) return;
+
     m_fileName = fmt::format("{}/{}/{}", gdpsesPath, server->saveDir, m_fileName);
     GManager::setup();
 }
 
-void GSGManager::save() {
-    if (GDPSMain::get()->shouldSaveGameData()) GManager::save();
+bool GSGManager::save(bool async) {
+    if (GDPSMain::get()->shouldSaveGameData()) return GManager::save(async);
+    return false;
 }
 
 void GSGManager::updateFileNames() {
@@ -50,27 +49,14 @@ void GSGManager::updateFileNames() {
         if (!manager) continue;
         const auto main = GDPSMain::get();
         auto res = main->getCurrentServer();
-        if (!res) log::error("{}", res.unwrapErr());
-        auto server = res.unwrap(); // We probably should just crash if the result is Err.
-        const auto dir = geode::dirs::getSaveDir() / "gdpses" / server->saveDir;
-        std::error_code err;
-        if (!std::filesystem::exists(dir, err)) {
-            if (err) {
-                main->registerIssue(fmt::format("Failed to check if directory exists: {}", err.message()));
-                log::error("Failed to check directory '{}', data will not save: {}", geode::utils::string::pathToString(dir), err.message());
-                continue;
-            }
-            if (!std::filesystem::create_directory(dir, err)) {
-                main->registerIssue(fmt::format("Failed to create directory: {}", err.message()));
-                log::error("Failed to create directory '{}', data will not save: {}", geode::utils::string::pathToString(dir), err.message());
-                continue;
-            }
-            if (err) {
-                main->registerIssue(fmt::format("Error after creating directory: {}", err.message()));
-                log::error("Error after creating directory '{}', data will not save: {}", geode::utils::string::pathToString(dir), err.message());
-                continue;
-            }
+        if (!res) {
+            log::error("{}", res.unwrapErr());
+            continue;
         }
+        auto server = res.unwrap();
+        const auto dir = geode::dirs::getSaveDir() / "gdpses" / server->saveDir;
+        if (!ensureServerDirectory(dir, main)) continue;
+
         if (main->isActive()) {
             manager->m_fileName = fmt::format("{}/{}/{}", gdpsesPath, server->saveDir, manager->m_fields->m_originalFileName);
         }
