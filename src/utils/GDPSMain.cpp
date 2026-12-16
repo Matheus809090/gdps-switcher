@@ -5,8 +5,22 @@
 #include "ServerInfoManager.hpp"
 #include "../hooks/GManager.hpp"
 #include <regex>
+#include <filesystem>
 
 using namespace geode::prelude;
+
+namespace {
+    std::filesystem::path toStdPath(const asp::fs::Path& path) {
+        return std::filesystem::path(path.string());
+    }
+
+    bool isInsideDirectory(const std::filesystem::path& directory, const std::filesystem::path& candidate) {
+        const auto relative = candidate.lexically_normal().lexically_relative(directory.lexically_normal());
+        if (relative.empty() || relative.is_absolute() || relative == ".") return false;
+        const auto first = relative.begin();
+        return first != relative.end() && *first != "..";
+    }
+}
 
 GDPSMain* GDPSMain::m_instance = nullptr;
 
@@ -50,32 +64,33 @@ void GDPSMain::save() const {
         return geode::Ok();
     }
 
-    auto newSaveDirPath = Mod::get()->getSaveDir() / "gdpses" / saveDir;
-    auto oldSaveDirPath = Mod::get()->getSaveDir() / "gdpses" / server->saveDir;
+    const auto gdpsesDir = toStdPath(Mod::get()->getSaveDir()) / "gdpses";
+    const auto newSaveDirPath = (gdpsesDir / std::string(saveDir)).lexically_normal();
+    const auto oldSaveDirPath = gdpsesDir / server->saveDir;
+
+    if (!isInsideDirectory(gdpsesDir, newSaveDirPath)) {
+        return geode::Err("Save directory must stay inside the GDPS save directory.");
+    }
 
     std::error_code err;
-    bool newDirExists = std::filesystem::exists(newSaveDirPath, err);
+    const bool newDirExists = std::filesystem::exists(newSaveDirPath, err);
+    if (err) {
+        return geode::Err("Error checking save directory {}: {}", newSaveDirPath.string(), err.message());
+    }
     if (newDirExists) {
-        return geode::Err("Save directory {} already exists!", newSaveDirPath);
+        return geode::Err("Save directory {} already exists!", newSaveDirPath.string());
     }
+
+    std::filesystem::create_directories(newSaveDirPath.parent_path(), err);
     if (err) {
-        return geode::Err("Error checking exitence of save directory {}: {}", newSaveDirPath, err.message());
+        return geode::Err("Error creating parent directory for {}: {}", newSaveDirPath.string(), err.message());
     }
 
-    auto gdpsesDir = Mod::get()->getSaveDir() / "gdpses";
-    auto canonicalNewSaveDirPath = std::filesystem::canonical(newSaveDirPath, err);
+    std::filesystem::rename(oldSaveDirPath, newSaveDirPath, err);
     if (err) {
-        return geode::Err("Error getting canonical path for save directory {}: {}", newSaveDirPath, err.message());
+        return geode::Err("Error moving save directory: {}", err.message());
     }
-
-    if (!geode::utils::string::pathToString(canonicalNewSaveDirPath).starts_with(geode::utils::string::pathToString(gdpsesDir))
-        || std::filesystem::equivalent(newSaveDirPath, gdpsesDir)
-    ) {
-        return geode::Err("Save directory already exists and cannot be overwritten.");
-    }
-
-    std::filesystem::rename(geode::dirs::getSaveDir() / "gdpses" / server->saveDir, saveDir);
-    server->saveDir = saveDir;
+    server->saveDir = std::string(saveDir);
 
     return geode::Ok();
 }
@@ -157,22 +172,29 @@ geode::Result<> GDPSMain::modifyRegisteredServer(const GDPSTypes::Server& server
     }
 
     if (newSaveDir != m_servers[server.id]->saveDir) {
-        auto path = geode::dirs::getSaveDir() / "gdpses" / newSaveDir;
+        const auto gdpsesDir = toStdPath(geode::dirs::getSaveDir()) / "gdpses";
+        const auto path = (gdpsesDir / newSaveDir).lexically_normal();
+        if (!isInsideDirectory(gdpsesDir, path)) {
+            return geode::Err("Save directory must stay inside the GDPS save directory.");
+        }
+
         std::error_code errCode;
-        bool exists = std::filesystem::exists(path, errCode);
-
-        if (exists) {
-            return geode::Err(fmt::format("Save directory \"{}\" already exists!", path));
-        }
+        const bool pathExists = std::filesystem::exists(path, errCode);
         if (errCode) {
-	        return geode::Err("Error checking validity of save directory: {}", errCode.message());
+            return geode::Err("Error checking validity of save directory: {}", errCode.message());
+        }
+        if (pathExists) {
+            return geode::Err("Save directory \"{}\" already exists!", path.string());
         }
 
-	    log::info("{}", geode::dirs::getSaveDir() / "gdpses" / m_servers[server.id]->saveDir);
-
-        std::filesystem::rename(geode::dirs::getSaveDir() / "gdpses" / m_servers[server.id]->saveDir, path, errCode);
-	    if (errCode) {
-	        return geode::Err("Error moving save directory: {}", errCode.message());
+        const auto oldPath = gdpsesDir / m_servers[server.id]->saveDir;
+        std::filesystem::create_directories(path.parent_path(), errCode);
+        if (errCode) {
+            return geode::Err("Error creating parent directory: {}", errCode.message());
+        }
+        std::filesystem::rename(oldPath, path, errCode);
+        if (errCode) {
+            return geode::Err("Error moving save directory: {}", errCode.message());
         }
     }
 
@@ -193,52 +215,46 @@ geode::Result<> GDPSMain::modifyRegisteredServer(const GDPSTypes::Server& server
 }
 
 geode::Result<> GDPSMain::deleteServer(std::shared_ptr<GDPSTypes::Server> server) {
-    // This should only be hit if some GDPSUtils bs happens.
     if (server->id == m_currentServer) {
         return geode::Err("Attempting to delete server currently in use.");
     }
 
-    bool shouldRestore = m_shouldSaveGameData;
-    m_shouldSaveGameData = false;
-
-    std::filesystem::path serverPath = geode::dirs::getSaveDir() / "gdpses" / server->saveDir;
-    std::filesystem::path gdpsesDir = geode::dirs::getSaveDir() / "gdpses";
+    const auto gdpsesDir = toStdPath(geode::dirs::getSaveDir()) / "gdpses";
+    const auto serverPath = gdpsesDir / server->saveDir;
     std::error_code err;
 
-    if (!std::filesystem::exists(serverPath, err) && err) {
-        return geode::Err("Failed to check existence of path: {}\n\nnerd shit: std::error_code message: {}", serverPath, err.message());
+    if (!std::filesystem::exists(serverPath, err)) {
+        if (err) {
+            return geode::Err("Failed to check existence of path: {}\\n\\nfilesystem error: {}", serverPath.string(), err.message());
+        }
+        return geode::Err("Save directory does not exist: {}", serverPath.string());
     }
 
-    err.clear();
-    std::filesystem::path canonicalServerPath;
-    canonicalServerPath.clear();
-    canonicalServerPath = std::filesystem::canonical(serverPath, err);
+    const auto canonicalRoot = std::filesystem::weakly_canonical(gdpsesDir, err);
     if (err) {
-        return geode::Err("Failed to get canonical path for {}: {}", serverPath, err.message());
+        return geode::Err("Failed to resolve GDPS save directory: {}", err.message());
+    }
+    const auto canonicalServerPath = std::filesystem::canonical(serverPath, err);
+    if (err) {
+        return geode::Err("Failed to resolve save directory {}: {}", serverPath.string(), err.message());
     }
 
-    if (
-        !geode::utils::string::pathToString(canonicalServerPath).starts_with(geode::utils::string::pathToString(gdpsesDir))
-        || serverPath == gdpsesDir
-    ) {
+    if (!isInsideDirectory(canonicalRoot, canonicalServerPath)) {
         return geode::Err(
-            "Attempted to delete a path outside or equal to the gdpses directory: {}\n\n"
-            "To prevent unintentional extra data loss, your save was not deleted - "
-            "only saves within {} will be deleted. If you want to delete this data, do it manually.",
-            serverPath, gdpsesDir
+            "Attempted to delete a path outside the GDPS save directory: {}\\n\\n"
+            "To prevent unintentional data loss, only saves inside {} can be deleted.",
+            canonicalServerPath.string(), canonicalRoot.string()
         );
     }
 
-    log::debug("Deleting {}", serverPath);
-    std::filesystem::remove_all(serverPath, err);
+    log::debug("Deleting {}", canonicalServerPath.string());
+    std::filesystem::remove_all(canonicalServerPath, err);
     if (err) {
         return geode::Err("Failed to delete save data for {}: {}", server->name, err.message());
     }
 
     m_servers.erase(server->id);
-    m_shouldSaveGameData = shouldRestore;
     this->save();
-
     return geode::Ok();
 }
 
