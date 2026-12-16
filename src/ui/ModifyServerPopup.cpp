@@ -18,14 +18,8 @@ bool ModifyServerPopup::init(GDPSTypes::Server server, ServerListLayer* layer) {
     this->m_orig = server;
     this->setTitle(this->m_isNew ? "Add Server" : "Edit Server");
     this->setID("ModifyServerPopup"_spr);
-    m_closeBtn->removeFromParent();
-    m_closeBtn = CCMenuItemSpriteExtra::create(
-        CircleButtonSprite::createWithSpriteFrameName("geode.loader/close.png", .9f, CircleBaseColor::DarkPurple, CircleBaseSize::Small),
-        this, menu_selector(ModifyServerPopup::onClose)
-    );
-    m_buttonMenu->addChildAtPosition(m_closeBtn, Anchor::TopLeft, {3.f, -3.f});
-    m_buttonMenu->setID("button-menu");
     m_closeBtn->setID("close-button");
+    m_buttonMenu->setID("button-menu");
     m_mainLayer->setID("main-layer");
     m_title->setID("title");
 
@@ -53,7 +47,7 @@ bool ModifyServerPopup::init(GDPSTypes::Server server, ServerListLayer* layer) {
     m_urlInput->setID("url-input");
     m_urlInput->setString(server.url);
     m_urlInput->setFilter("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%");
-    m_urlInput->setCallback( [this](const std::string &text) {
+    m_urlInput->setCallback([this](const std::string &text) {
         m_server.url = text;
         checkValidity();
     });
@@ -73,7 +67,7 @@ bool ModifyServerPopup::init(GDPSTypes::Server server, ServerListLayer* layer) {
     });
     m_mainLayer->addChildAtPosition(m_saveInput, Anchor::Center, {0.f, -42.f});
 
-    auto saveSpr = ButtonSprite::create("Save","bigFont.fnt","geode.loader/GE_button_05.png", .75f);
+    auto saveSpr = ButtonSprite::create("Save", "bigFont.fnt", "geode.loader/GE_button_05.png", .75f);
     saveSpr->setScale(.8f);
     m_saveBtn = CCMenuItemSpriteExtra::create(
         saveSpr,
@@ -103,17 +97,12 @@ void ModifyServerPopup::checkValidity() {
     constexpr ccColor3B invalidColor = {255, 100, 100};
     constexpr ccColor3B validColor   = {255, 255, 255};
 
-    if (serverValidity & GDPSTypes::ServerInvalidity::UrlInvalid) {
-        m_urlInput->getInputNode()->setLabelNormalColor(invalidColor);
-    } else {
-        m_urlInput->getInputNode()->setLabelNormalColor(validColor);
-    }
-
-    if (serverValidity & GDPSTypes::ServerInvalidity::NameInvalid) {
-        m_nameInput->getInputNode()->setLabelNormalColor(invalidColor);
-    } else {
-        m_nameInput->getInputNode()->setLabelNormalColor(validColor);
-    }
+    m_urlInput->getContentLabel()->setColor(
+        (serverValidity & GDPSTypes::ServerInvalidity::UrlInvalid) ? invalidColor : validColor
+    );
+    m_nameInput->getContentLabel()->setColor(
+        (serverValidity & GDPSTypes::ServerInvalidity::NameInvalid) ? invalidColor : validColor
+    );
 
     if (serverValidity == GDPSTypes::ServerInvalidity::Valid) {
         m_saveBtn->setEnabled(true);
@@ -182,7 +171,7 @@ void ModifyServerPopup::onSave(cocos2d::CCObject* sender) {
             return;
         }
     }
-    
+
     m_listLayer->updateList();
     GDPSMain::get()->save();
     Popup::onClose(sender);
