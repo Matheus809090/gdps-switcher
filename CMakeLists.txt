@@ -42,4 +42,4 @@ endif()
 target_include_directories(${PROJECT_NAME} PRIVATE src include ${server_api_headers_SOURCE_DIR})
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
-setup_geode_mod(${PROJECT_NAME} EXTERNALS km7dev.server_api:>=4.1.0)
+setup_geode_mod(${PROJECT_NAME} EXTERNALS km7dev.server_api:4.1.0)
